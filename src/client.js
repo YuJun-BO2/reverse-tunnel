@@ -6,6 +6,7 @@ const net = require('node:net');
 const { setTimeout: delay } = require('node:timers/promises');
 const { driver, protocol, options, bridge, sessionFor } = require('./websocket');
 const { forwardLocal } = require('./forward');
+const { handleRawStream } = require('./raw');
 
 function attempt(c, log, signal) {
   return new Promise(resolve => {
@@ -65,7 +66,10 @@ function attempt(c, log, signal) {
           if (ws.protocol !== protocol) return finish('protocol_mismatch');
           stage = 'mux';
           session = sessionFor('client', channel, c);
-          session.on('stream', (stream, h) => forwardLocal(stream, h, c, agent));
+          session.on('stream', (stream, h) => {
+            if (h['x-tunnel-protocol']) handleRawStream(stream, h, c, log);
+            else forwardLocal(stream, h, c, agent);
+          });
           session.once('remoteSettings', () => {
             clearTimeout(timer); stage = 'session'; onlineAt = Date.now(); log('info', 'tunnel_online');
           });

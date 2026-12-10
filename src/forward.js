@@ -9,7 +9,8 @@ function fields(input) {
   const result = Object.create(null);
   const drop = new Set(String(input.connection || '').toLowerCase().split(',').map(s => s.trim()));
   for (const [name, value] of Object.entries(input)) {
-    if (name[0] === ':' || name === 'host' || hop.has(name) || drop.has(name)) continue;
+    if (name[0] === ':' || name === 'host' || hop.has(name) || drop.has(name) ||
+        name.startsWith('x-tunnel-')) continue;
     result[name] = value;
   }
   return result;

@@ -1,6 +1,6 @@
-# 單服務 WSS reverse tunnel
+# WSS reverse tunnel
 
-將 VM 上一個固定的 loopback HTTP 服務發布到自己的 HTTPS 網域。VM 只主動連到環境指定的 HTTP CONNECT proxy。公開入口預設為 443。若 proxy 政策和 relay 都允許，將 `RELAY_PORT` 改成 1234 即可使用 `wss://relay.example.net:1234/tunnel`。
+將 VM 上一個固定的 loopback HTTP 服務發布到自己的 HTTPS 網域，並可依路由表映射任意 TCP／UDP port（公開 port 可與 VM 內部 port 不同號）。VM 只主動連到環境指定的 HTTP CONNECT proxy。公開入口預設為 443。若 proxy 政策和 relay 都允許，將 `RELAY_PORT` 改成 1234 即可使用 `wss://relay.example.net:1234/tunnel`。
 
 ## 架構與協定
 
@@ -16,8 +16,8 @@ flowchart TB
 
 1. client 將 `CONNECT relay.example.net:443` 或選定的 port 送給 proxy。只有 proxy 端點需要本機網路堆疊定位。client 從不查詢 relay 網域的 IP，也沒有直連備援。
 2. CONNECT 回 200 後，client 在**同一個 socket** 上建立 TLS 1.2 以上的連線，使用 relay DNS 名稱作 SNI 並驗證憑證鏈與主機名。接著對 `/tunnel` 做 WebSocket Upgrade，在 TLS 內送出 `Authorization: Bearer …`。proxy 的 Basic 認證僅附於外層 CONNECT。
-3. 兩端協商 `loopback-http.v1`。WSS 內承載一條 HTTP/2 session。relay 是內層 HTTP/2 的請求端，VM 是內層的服務端。每個公開請求有自己的 stream ID、流量控制、取消與結束狀態。雙方用 HTTP/2 PING/ACK 檢查完整資料路徑。
-4. client 將方法、原始 path/query、端到端 headers 和 body 轉交一個固定服務，將狀態碼、端到端 headers 和 body 串流送回。保留公開 Host（含自訂 port）、應用程式的 Authorization、重複的 Set-Cookie 以及壓縮後的內容。連線層 headers 會逐跳重建。response headers 立即送出；串流結尾有內部完成記號，能識別 body 傳到一半的斷線。
+3. 兩端協商 `loopback-mux.v2`（v2 新增 raw TCP／UDP stream；兩端必須同時升級，v1 peer 會在 subprotocol 檢查被明確拒絕，不會半通）。WSS 內承載一條 HTTP/2 session。relay 是內層 HTTP/2 的請求端，VM 是內層的服務端。每個公開請求有自己的 stream ID、流量控制、取消與結束狀態。雙方用 HTTP/2 PING/ACK 檢查完整資料路徑。
+4. HTTP stream：client 將方法、原始 path/query、端到端 headers 和 body 轉交一個固定服務，將狀態碼、端到端 headers 和 body 串流送回。TCP／UDP stream 以內部 header 標記協定與公開 port（公開 HTTP 入口會剝除訪客偽造的同名 header），client 查自己的路由表 allowlist 後才 dial `127.0.0.1:<local>`。保留公開 Host（含自訂 port）、應用程式的 Authorization、重複的 Set-Cookie 以及壓縮後的內容。連線層 headers 會逐跳重建。response headers 立即送出；串流結尾有內部完成記號，能識別 body 傳到一半的斷線。
 
 採用 Node.js 是為了直接使用已實測的 HTTP/2 實作、TLS 與具背壓的串流。每個角色各有一個約 119 MiB 的 Linux 單檔執行檔，內含 runtime。發行包的 ELF 動態連結系統函式庫，另有檢查 fully static 成品的建置目標。一般執行不使用 npm，也不需 VM 安裝 Node.js、建立 TUN 介面或取得網路 capabilities。
 
@@ -98,7 +98,48 @@ curl --noproxy '*' --max-time 5 http://127.0.0.1:8080/
 | `STREAM_IDLE_MS` | 90000 | 個別 stream、上游 socket 及 ingress 閒置讀寫保護；SSE 要在期限內送事件或註解 |
 | `RESPONSE_HEADERS_MS` | 60000 | 從開啟請求開始等待最終 headers 的上限；長上傳或延後首包的任務需相應調整 |
 | `MAX_STREAMS` | 64 | 各端可設 1–512，以協商後較低者限制並發；滿載時快速回 503 |
+| `ROUTES_FILE` | 無 | 兩端共用的路由表 JSON（格式同 `examples/routes.json`）；或在 `--config` 內直接寫 `TCP_ROUTES`／`UDP_ROUTES` 陣列（環境變數則為 JSON 文字）。`ROUTES_FILE` 優先 |
+| `ROUTES_LISTEN_HOST` | 自管 TLS 時同 `LISTEN_ADDR` 的 host；Caddy 模式 `127.0.0.1` | 僅 relay；TCP／UDP 公開 listener 綁定的 literal IP。Caddy 模式要公開映射時設 `0.0.0.0` |
+| `UDP_IDLE_MS` | 60000 | UDP session 無流量回收期限 |
+| `MAX_UDP_SESSIONS` | 256 | relay 同時 UDP session 上限（另受 `MAX_STREAMS` 約束） |
 | `LOG_PATHS` | `/` | 逗號分隔、可公開記錄的固定 path，例如 `/,/healthz,/orders`。其他 path 以每次啟動更換金鑰的 HMAC 識別，query 一律省略 |
+
+## TCP／UDP 路由表
+
+在兩端的 `--config` 設定同一份路由表：`ROUTES_FILE` 指向共用 JSON，或直接在 config 寫 `TCP_ROUTES`／`UDP_ROUTES`。relay 依表在公開介面開 TCP listener／UDP socket；每條 TCP 連線與每個 UDP 來源 session 在既有 WSS／HTTP2 session 上開一條 stream，client 驗證 allowlist 後 dial `127.0.0.1:<local>` 雙向轉發（含背壓與 TCP half-close；本機無服務時快速斷開）。tunnel 斷線時 listener 保持綁定但新連線立即拒絕、進行中 session 中止，client 重連後自動恢復，不需重啟 relay。TCP／UDP session 與 HTTP 共用 `MAX_STREAMS` 並發上限；log 記錄 `tcp_open`／`tcp_close`／`udp_open`／`udp_close` 的 port、bytes、耗時與結束原因，不含 payload。
+
+部署前可用 `--check-routes FILE` 離線檢查同一份 JSON，命令驗證後立即結束，不需 token 或網路。
+
+```sh
+node relay.js --check-routes examples/routes.json
+node client.js --check-routes examples/routes.json
+```
+
+`examples/routes.json` 以 8443 作為 WSS 保留 port，包含下列三筆。兩端應使用相同檔案及相同的 `RELAY_PORT` 環境設定。
+
+| 協定 | 公開 port | VM loopback port |
+|---|---:|---:|
+| TCP | 3000 | 4000 |
+| TCP | 25565 | 25565 |
+| UDP | 19132 | 19132 |
+
+每筆僅接受 `public` 和 `local`，兩者都必須是 1–65535 的 JSON 整數。多個公開 port 可指向同一個本機 port。公開 port 在整份表內必須唯一，跨 TCP 與 UDP 也會檢查重複；比對 WSS port 時依序採用環境的 `RELAY_PORT`、檔案的 `RELAY_PORT`、預設 443。以逐筆列舉表示多個 port。主機名稱、IP、範圍字串、未知欄位與格式錯誤都會導致驗證失敗。
+
+```mermaid
+flowchart TD
+    F["共用 JSON 路由表"] --> V["任一角色的離線驗證"]
+    W["實際 WSS port"] --> V
+    V -->|合法| OK["輸出各協定筆數，退出 0"]
+    V -->|衝突或格式錯誤| ERR["輸出欄位位置，退出 1"]
+```
+
+檢查不需 tunnel token、proxy 憑證或網路。CLI 只輸出協定筆數、有效 WSS port 或錯誤位置。程式庫的查詢以協定和公開 port 精確比對；未列入表的組合回傳 `undefined`。執行時以 `ROUTES_FILE` 或 config 內的 `TCP_ROUTES`／`UDP_ROUTES` 載入同一份表；兩端不一致時 client 會拒絕表外路由。
+
+### 服務曝露與協定限制
+
+公開 listener 會將對應服務暴露給防火牆允許的來源，服務本身需要訪客認證。若程序以 loopback 重新連入本機服務，服務看到的來源是 loopback，用戶身分應由應用驗證。部署審查應分別核對 OCI 安全清單或 NSG 的有效入站規則，以及主機 iptables 的相應協定、公開 port 和允許來源。離線檢查不需變更任何防火牆規則。[OCI Security Rules](https://docs.oracle.com/en-us/iaas/Content/Network/Concepts/securityrules.htm)
+
+UDP datagram 以 2-byte 長度 framing 保留訊息邊界（上限 65507 bytes），依來源位址分 session，閒置逾 `UDP_IDLE_MS` 回收。由 TCP 承載時，遺失的 TCP 資料須重傳，後方資料會一起等待（head-of-line blocking）；共用連線上的不同流量也可能因此延遲，這不是原生 UDP。注意部分沙箱環境（例如 Muse VM）連 loopback 的 UDP `sendto` 都回 `EPERM`，此時 client 無法把 datagram 送進本機服務，UDP 映射在該環境不可用，log 會出現 `udp_close` 的 `send_failed`／`socket_error`。ICMP、broadcast、multicast、raw socket 與 PROXY protocol 均不在本版本的服務範圍。[RFC 9293](https://www.rfc-editor.org/rfc/rfc9293.html)
 
 ## 建置與測試
 
@@ -163,7 +204,7 @@ kill -CONT "$client_pid"
 - 訪客可存取所發布應用的所有公開路由。共享 token 只認證連入的 tunnel client；如果頁面需要登入，在應用或 Caddy 資料路由設認證。保留 `/tunnel` 的 Bearer 握手。這種部署信任 relay、TLS 終止者、VM 及選定的本機服務。
 - 每個 relay 僅接一個已認證 client，重複連線回 409。驗證先於 Upgrade，以固定長度雜湊與常數時間比較。持有 token 的人可在原 client 離線時冒充服務；輪替時更換兩份 token 並重啟兩端。
 - 唯一服務在 client 啟動時綁定。公網訪客及 relay 都無法傳入 dial 地址。client 對每個請求檢查 authority、origin-form path 與方法，僅向固定 loopback IP/port 建立 HTTP 連線，保留 3xx 給瀏覽器自行處理。目標服務若本身提供 URL 抓取、管理介面或代理功能，其權限仍由該應用負責。
-- 本版本提供 HTTP 服務發布。保留 `/tunnel`，拒絕資料面的 CONNECT、TRACE、absolute-form 與 Upgrade。沒有一般 TCP listener 或 TCP half-close 介面。HTTP trailers、上游 1xx、下游 WebSocket 升級、gRPC 及多租戶路由未納入協定。
+- 本版本提供 HTTP 服務發布與路由表內的 TCP／UDP port 映射。保留 `/tunnel`，拒絕資料面的 CONNECT、TRACE、absolute-form 與 Upgrade。HTTP trailers、上游 1xx、下游 WebSocket 升級、gRPC 及多租戶路由未納入協定。來源 IP 在 VM 端只會看到 loopback（TCP／UDP 無 X-Forwarded-For 等價物）。
 - 外層 HTTP proxy 能看見目的網域、port、流量大小與時間。若它使用明文 HTTP 加 Basic 認證，到 gateway 的這一跳可見 proxy 認證；內層 tunnel token 與資料在完成驗證的 TLS 之內。信任庫若包含可進行 TLS 攔截的 CA，該 CA 的持有人也在信任範圍內。
 - relay 重新產生 X-Forwarded-For/Proto/Host，移除訪客提交的 Forwarded 與 X-Forwarded-*。Caddy 模式信任同機 loopback 上的入口可正確重設來源資料；同機其他程序也能接觸此 listener。給不受信任的同機租戶使用時需隔離程序與 listener。
 - JSON log 記錄事件、method、可公開的 path 或 path 識別值、status、完成狀態、耗時。缺省不輸出原始例外、query、headers、body、token 或 proxy URL。避免在外部 runtime、Caddy 或 service manager 開啟會輸出認證標頭的 debug/trace，勿將秘密加入 LOG_PATHS。若訪客在 headers 前取消，存取 log 使用本機記帳碼 499。

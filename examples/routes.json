@@ -1,0 +1,10 @@
+{
+  "RELAY_PORT": 8443,
+  "TCP_ROUTES": [
+    { "public": 3000, "local": 4000 },
+    { "public": 25565, "local": 25565 }
+  ],
+  "UDP_ROUTES": [
+    { "public": 19132, "local": 19132 }
+  ]
+}
