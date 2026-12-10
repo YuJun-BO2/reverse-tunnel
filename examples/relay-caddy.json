@@ -1,0 +1,7 @@
+{
+  "RELAY_DOMAIN": "relay.example.net",
+  "RELAY_PORT": 443,
+  "LISTEN_ADDR": "127.0.0.1:9000",
+  "TOKEN_FILE": "./tunnel.token",
+  "LOG_PATHS": "/,/healthz"
+}

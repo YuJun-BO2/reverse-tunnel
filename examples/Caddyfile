@@ -1,0 +1,13 @@
+{
+	servers :{$RELAY_PORT:443} {
+		protocols h1 h2
+	}
+}
+
+https://{$RELAY_DOMAIN:relay.example.net}:{$RELAY_PORT:443} {
+	reverse_proxy 127.0.0.1:9000 {
+		header_up X-Forwarded-For {http.request.remote.host}
+		header_up X-Forwarded-Proto {scheme}
+		flush_interval 10ms
+	}
+}

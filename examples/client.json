@@ -1,0 +1,11 @@
+{
+  "RELAY_DOMAIN": "relay.example.net",
+  "RELAY_PORT": 443,
+  "TOKEN_FILE": "./tunnel.token",
+  "LOCAL_TARGET": "127.0.0.1:8080",
+  "HANDSHAKE_MS": 45000,
+  "PING_MS": 15000,
+  "PONG_MS": 10000,
+  "RETRY_MIN_MS": 2000,
+  "RETRY_MAX_MS": 60000
+}
