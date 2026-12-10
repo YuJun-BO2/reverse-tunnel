@@ -100,6 +100,41 @@ curl --noproxy '*' --max-time 5 http://127.0.0.1:8080/
 | `MAX_STREAMS` | 64 | 各端可設 1–512，以協商後較低者限制並發；滿載時快速回 503 |
 | `LOG_PATHS` | `/` | 逗號分隔、可公開記錄的固定 path，例如 `/,/healthz,/orders`。其他 path 以每次啟動更換金鑰的 HMAC 識別，query 一律省略 |
 
+## 離線檢查 TCP／UDP 路由表
+
+relay 與 client 都可用 `--check-routes FILE` 檢查同一份獨立的 JSON 檔。命令驗證後立即結束，適合檢查兩端的部署設定。成功代表設定有效；目前可承載流量的協定仍為 HTTP 的 `loopback-http.v1`。本版本沒有 TCP／UDP 映射或 SSH 入口。
+
+```sh
+node relay.js --check-routes examples/routes.json
+node client.js --check-routes examples/routes.json
+```
+
+`examples/routes.json` 以 8443 作為 WSS 保留 port，包含下列三筆。兩端應使用相同檔案及相同的 `RELAY_PORT` 環境設定。
+
+| 協定 | 公開 port | VM loopback port |
+|---|---:|---:|
+| TCP | 3000 | 4000 |
+| TCP | 25565 | 25565 |
+| UDP | 19132 | 19132 |
+
+每筆僅接受 `public` 和 `local`，兩者都必須是 1–65535 的 JSON 整數。多個公開 port 可指向同一個本機 port。公開 port 在整份表內必須唯一，跨 TCP 與 UDP 也會檢查重複；比對 WSS port 時依序採用環境的 `RELAY_PORT`、檔案的 `RELAY_PORT`、預設 443。以逐筆列舉表示多個 port。主機名稱、IP、範圍字串、未知欄位與格式錯誤都會導致驗證失敗。
+
+```mermaid
+flowchart TD
+    F["共用 JSON 路由表"] --> V["任一角色的離線驗證"]
+    W["實際 WSS port"] --> V
+    V -->|合法| OK["輸出各協定筆數，退出 0"]
+    V -->|衝突或格式錯誤| ERR["輸出欄位位置，退出 1"]
+```
+
+檢查不需 tunnel token、proxy 憑證或網路。CLI 只輸出協定筆數、有效 WSS port 或錯誤位置。程式庫的查詢以協定和公開 port 精確比對；未列入表的組合回傳 `undefined`。這份路由表與啟動 HTTP 服務時使用的 `--config` 檔案分開。
+
+### 服務曝露與協定限制
+
+公開 listener 會將對應服務暴露給防火牆允許的來源，服務本身需要訪客認證。若程序以 loopback 重新連入本機服務，服務看到的來源是 loopback，用戶身分應由應用驗證。部署審查應分別核對 OCI 安全清單或 NSG 的有效入站規則，以及主機 iptables 的相應協定、公開 port 和允許來源。離線檢查不需變更任何防火牆規則。[OCI Security Rules](https://docs.oracle.com/en-us/iaas/Content/Network/Concepts/securityrules.htm)
+
+UDP datagram 具有訊息邊界。由 TCP 承載時，遺失的 TCP 資料須重傳，後方資料會一起等待；共用連線上的不同流量也可能因此延遲。ICMP、broadcast、multicast、raw socket 與 PROXY protocol 均不在本版本的服務範圍。[RFC 9293](https://www.rfc-editor.org/rfc/rfc9293.html)
+
 ## 建置與測試
 
 原始碼包已附 WebSocket 所需的四個相依套件。Node.js 24 LTS、GNU make 與測試用 OpenSSL CLI 即可執行下列命令，無須下載套件。測試只使用 loopback，臨時 TLS 憑證與測試密鑰每次重新產生。

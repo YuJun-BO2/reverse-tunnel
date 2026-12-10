@@ -6,6 +6,7 @@ async function main(role) {
   const args = process.argv.slice(2);
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) {
     console.log('Usage: ' + role + ' [--config FILE]\n' +
+      '       ' + role + ' --check-routes FILE  (offline route manifest validation)\n' +
       'JSON keys can also be environment variables. Environment wins.\n' +
       'Both: RELAY_DOMAIN, RELAY_PORT (443), TUNNEL_TOKEN or TOKEN_FILE, HANDSHAKE_MS, PING_MS, PONG_MS,\n' +
       '      STREAM_IDLE_MS, RESPONSE_HEADERS_MS, MAX_STREAMS\n' +
@@ -15,11 +16,19 @@ async function main(role) {
   }
   let settings = {};
   if (args.length) {
-    if (args.length !== 2 || args[0] !== '--config') throw new Error('expected --config FILE or --help');
+    if (args.length !== 2 || !['--config', '--check-routes'].includes(args[0])) {
+      throw new Error('expected --config FILE, --check-routes FILE or --help');
+    }
     try {
       settings = JSON.parse(fs.readFileSync(args[1], 'utf8'));
       if (!settings || Array.isArray(settings) || typeof settings !== 'object') throw new Error();
     } catch { throw new Error('invalid or unreadable configuration file'); }
+  }
+  if (args[0] === '--check-routes') {
+    const { readRouteTable } = require('./routes');
+    const table = readRouteTable(settings, process.env.RELAY_PORT);
+    console.log(JSON.stringify({ event: 'route_manifest_valid', relay_port: table.relayPort, ...table.counts }));
+    return;
   }
   const c = config(role, settings);
   const log = logger();
