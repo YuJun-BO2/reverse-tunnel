@@ -4,5 +4,6 @@
   "TLS_CERT_FILE": "/etc/tunnel/fullchain.pem",
   "TLS_KEY_FILE": "/etc/tunnel/privkey.pem",
   "TOKEN_FILE": "./tunnel.token",
-  "LOG_PATHS": "/,/healthz"
+  "LOG_PATHS": "/,/healthz",
+  "ROUTES_FILE": "./routes.json"
 }

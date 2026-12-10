@@ -4,12 +4,26 @@ const https = require('node:https');
 const { equalToken, pathLogger } = require('./config');
 const { driver, protocol, options, bridge, sessionFor } = require('./websocket');
 const { allowedPath, fail, forwardPublic } = require('./forward');
+const { startRouteListeners } = require('./raw');
 
 function startRelay(c, log) {
   const server = c.tls ? https.createServer({ ...c.tls, minVersion: 'TLSv1.2' }) : http.createServer();
   const pathForLog = pathLogger(c.paths);
   const authorityOK = req => c.acceptsHost(req.headers.host);
   let current;
+  // Raw TCP/UDP listeners share the HTTP concurrency budget. When the
+  // tunnel drops, listeners stay bound but new connections are refused
+  // immediately and live raw sessions are torn down; reconnect restores
+  // forwarding without restarting the relay.
+  const routes = startRouteListeners(c, log,
+    () => {
+      if (!current?.ready || current.session.destroyed || current.session.closed) return null;
+      const limit = Math.min(c.streams, current.session.remoteSettings.maxConcurrentStreams);
+      if (current.count >= limit) return null;
+      current.count++;
+      return current;
+    },
+    owner => { owner.count--; });
   server.headersTimeout = c.handshake;
   server.requestTimeout = 0; // Bodies can stream, subject to the per-stream idle/header deadlines.
   server.setTimeout(c.idle, socket => socket.destroy());
@@ -61,27 +75,37 @@ function startRelay(c, log) {
     const channel = bridge(ws, socket);
     if (!ws.start()) return channel.destroy();
     const session = sessionFor('relay', channel, c);
-    const owner = { session, ready: false, count: 0 };
+    const owner = { session, ready: false, count: 0, rawCleanups: new Set() };
     current = owner;
     session.once('remoteSettings', () => { owner.ready = true; log('info', 'tunnel_online'); });
     session.once('close', () => {
       if (current === owner) current = undefined;
+      for (const cleanup of [...owner.rawCleanups]) cleanup();
       log('warn', 'tunnel_offline');
     });
     if (head.length) ws.parse(head);
   });
   return {
-    server, online: () => !!current?.ready,
-    listen: () => new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(c.listen.port, c.listen.host, () => {
-        server.off('error', reject); log('info', 'relay_listening'); resolve();
+    server, routes, online: () => !!current?.ready,
+    listen: async () => {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(c.listen.port, c.listen.host, () => {
+          server.off('error', reject); log('info', 'relay_listening'); resolve();
+        });
       });
-    }),
-    close: () => new Promise(resolve => {
+      try { await routes.listen(); }
+      catch (err) {
+        await routes.close().catch(() => {});
+        await new Promise(done => { server.close(done); server.closeAllConnections(); });
+        throw err;
+      }
+    },
+    close: async () => {
       current?.session.destroy();
-      server.close(resolve); server.closeAllConnections();
-    }),
+      await routes.close();
+      await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+    },
   };
 }
 module.exports = { startRelay };

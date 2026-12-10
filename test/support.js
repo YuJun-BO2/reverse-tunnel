@@ -61,10 +61,10 @@ async function fixture(t, backend, changes = {}) {
     PING_MS: 150, PONG_MS: 350, HANDSHAKE_MS: 800,
     RETRY_MIN_MS: 100, RETRY_MAX_MS: 160, STREAM_IDLE_MS: 2500, RESPONSE_HEADERS_MS: 2200, ...extra };
   const origin = http.createServer(backend), originPort = await listen(origin);
-  const rc = config('relay', base, {});
+  const rc = config('relay', { ...base, ...(changes.routesRelay || changes.routes || {}) }, {});
   const sni = [], context = tls.createSecureContext({cert,key});
   rc.tls = { cert, key, SNICallback: (name, done) => { sni.push(name); done(null,context); } };
-  rc.listen.port = 0;
+  rc.listen.port = 0; rc.routesHost = '127.0.0.1';
   const relay = startRelay(rc, log); await relay.listen();
   const relayPort = relay.server.address().port;
   const links = new Set(), trace = [];
@@ -93,7 +93,7 @@ async function fixture(t, backend, changes = {}) {
   const pp = await listen(proxy);
   const env = { HTTPS_PROXY: (changes.httpsProxy ? 'https://' : 'http://') + user + ':' + encodeURIComponent(password) + '@127.0.0.1:' + pp,
     NO_PROXY: '*', HTTP_PROXY: 'http://127.0.0.1:1' };
-  const cc = config('client', { ...base, LOCAL_TARGET: '127.0.0.1:' + originPort }, env);
+  const cc = config('client', { ...base, ...(changes.routesClient || changes.routes || {}), LOCAL_TARGET: '127.0.0.1:' + originPort }, env);
   cc.ca = cert;
   Object.assign(cc, changes.client);
   const controller = new AbortController();

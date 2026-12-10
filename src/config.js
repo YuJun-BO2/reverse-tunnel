@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const net = require('node:net');
 const { createHash, createHmac, randomBytes, timingSafeEqual } = require('node:crypto');
+const { readRouteTable } = require('./routes');
 
 function port(value) {
   return /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 65535;
@@ -46,6 +47,31 @@ function proxySettings(env) {
       auth: username ? 'Basic ' + Buffer.from(username + ':' + password).toString('base64') : undefined };
   } catch { throw new Error('invalid HTTP CONNECT proxy configuration'); }
 }
+// Routes come from ROUTES_FILE (same JSON as --check-routes) or inline
+// TCP_ROUTES / UDP_ROUTES in the config file (JSON text in the environment).
+// Both ends must be given the same table; the client enforces it as an
+// allowlist and the relay only opens listeners listed in it.
+function loadRoutes(e, relayPort) {
+  let manifest;
+  if (e.ROUTES_FILE) {
+    try { manifest = JSON.parse(fs.readFileSync(e.ROUTES_FILE, 'utf8')); }
+    catch { throw new Error('cannot read ROUTES_FILE'); }
+    if (manifest && typeof manifest === 'object' && !Array.isArray(manifest) &&
+        Object.hasOwn(manifest, 'RELAY_PORT') && manifest.RELAY_PORT !== relayPort) {
+      throw new Error('invalid route manifest: RELAY_PORT does not match RELAY_PORT setting');
+    }
+  } else if (e.TCP_ROUTES !== undefined || e.UDP_ROUTES !== undefined) {
+    manifest = {};
+    for (const key of ['TCP_ROUTES', 'UDP_ROUTES']) {
+      if (e[key] === undefined) continue;
+      try { manifest[key] = typeof e[key] === 'string' ? JSON.parse(e[key]) : e[key]; }
+      catch { throw new Error('invalid ' + key); }
+    }
+  } else {
+    manifest = { TCP_ROUTES: [] };
+  }
+  return readRouteTable(manifest, String(relayPort));
+}
 function config(role, settings, env = process.env) {
   const e = { ...settings, ...env };
   let token = e.TUNNEL_TOKEN;
@@ -64,8 +90,11 @@ function config(role, settings, env = process.env) {
     pong: time('PONG_MS', 10000), idle: time('STREAM_IDLE_MS', 90000),
     headers: time('RESPONSE_HEADERS_MS', 60000),
     streams: number(e.MAX_STREAMS, 64, 1, 512, 'MAX_STREAMS'),
+    udpIdle: time('UDP_IDLE_MS', 60000),
+    maxUdpSessions: number(e.MAX_UDP_SESSIONS, 256, 1, 4096, 'MAX_UDP_SESSIONS'),
     paths: new Set(String(e.LOG_PATHS || '/').split(',').filter(p => /^\/[A-Za-z0-9_./-]*$/.test(p))),
   };
+  c.routes = loadRoutes(e, c.port);
   c.authority = c.port === 443 ? c.domain : c.domain + ':' + c.port;
   c.acceptsHost = host => [c.domain, c.domain + ':443', c.authority].includes(String(host).toLowerCase());
   if (role === 'client') {
@@ -80,6 +109,11 @@ function config(role, settings, env = process.env) {
     if (e.TLS_CERT_FILE) {
       try { c.tls = { cert: fs.readFileSync(e.TLS_CERT_FILE), key: fs.readFileSync(e.TLS_KEY_FILE) }; }
       catch { throw new Error('cannot read TLS certificate or key file'); }
+    }
+    c.routesHost = e.ROUTES_LISTEN_HOST || (e.TLS_CERT_FILE ? c.listen.host : '127.0.0.1');
+    if (!net.isIP(c.routesHost)) throw new Error('invalid ROUTES_LISTEN_HOST');
+    if (c.routes.entries.some(r => r.public === c.listen.port)) {
+      throw new Error('invalid route manifest: public port conflicts with LISTEN_ADDR');
     }
   }
   return c;

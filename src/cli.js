@@ -9,8 +9,9 @@ async function main(role) {
       '       ' + role + ' --check-routes FILE  (offline route manifest validation)\n' +
       'JSON keys can also be environment variables. Environment wins.\n' +
       'Both: RELAY_DOMAIN, RELAY_PORT (443), TUNNEL_TOKEN or TOKEN_FILE, HANDSHAKE_MS, PING_MS, PONG_MS,\n' +
-      '      STREAM_IDLE_MS, RESPONSE_HEADERS_MS, MAX_STREAMS\n' +
-      (role === 'relay' ? 'Relay: LISTEN_ADDR, TLS_CERT_FILE, TLS_KEY_FILE, LOG_PATHS' :
+      '      STREAM_IDLE_MS, RESPONSE_HEADERS_MS, MAX_STREAMS, ROUTES_FILE or TCP_ROUTES/UDP_ROUTES,\n' +
+      '      UDP_IDLE_MS, MAX_UDP_SESSIONS\n' +
+      (role === 'relay' ? 'Relay: LISTEN_ADDR, TLS_CERT_FILE, TLS_KEY_FILE, LOG_PATHS, ROUTES_LISTEN_HOST' :
         'Client: LOCAL_TARGET, RETRY_MIN_MS, RETRY_MAX_MS, HTTPS_PROXY / HTTP_PROXY / ALL_PROXY (env only)'));
     return;
   }

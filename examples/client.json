@@ -7,5 +7,6 @@
   "PING_MS": 15000,
   "PONG_MS": 10000,
   "RETRY_MIN_MS": 2000,
-  "RETRY_MAX_MS": 60000
+  "RETRY_MAX_MS": 60000,
+  "ROUTES_FILE": "./routes.json"
 }

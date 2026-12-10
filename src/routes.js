@@ -27,6 +27,7 @@ function readRouteTable(manifest, relayPortOverride) {
   }
 
   const ports = new Map();
+  const list = [];
   const counts = { tcp: 0, udp: 0 };
   for (const [protocol, key] of [['tcp', 'TCP_ROUTES'], ['udp', 'UDP_ROUTES']]) {
     if (!Object.hasOwn(manifest, key)) continue;
@@ -44,6 +45,7 @@ function readRouteTable(manifest, relayPortOverride) {
       if (route.public === relayPort) throw new Error('invalid ' + label + ': public port conflicts with RELAY_PORT');
       if (ports.has(route.public)) throw new Error('invalid ' + label + ': duplicate public port');
       ports.set(route.public, { protocol, local: route.local });
+      list.push({ protocol, public: route.public, local: route.local });
       counts[protocol]++;
     }
   }
@@ -51,6 +53,7 @@ function readRouteTable(manifest, relayPortOverride) {
   return {
     relayPort,
     counts,
+    entries: list,
     localPortFor(protocol, publicPort) {
       const route = ports.get(publicPort);
       return route && route.protocol === protocol ? route.local : undefined;

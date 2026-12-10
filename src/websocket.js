@@ -3,7 +3,9 @@ const { Duplex } = require('node:stream');
 const h2 = require('node:http2');
 const driver = require('../vendor/node_modules/websocket-driver');
 
-const protocol = 'loopback-http.v1';
+// v2 adds raw TCP/UDP streams beside HTTP streams. Both ends must run v2:
+// a v1 peer fails the subprotocol check explicitly instead of half-working.
+const protocol = 'loopback-mux.v2';
 const options = { protocols: [protocol], maxLength: 256 * 1024 };
 
 // A binary WebSocket message is a segment of the HTTP/2 byte stream.
